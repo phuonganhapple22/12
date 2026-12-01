@@ -26,6 +26,7 @@ jobs:
       - name: Tải và lọc playlist
         env:
           SOURCE_URL: ${{ secrets.SOURCE_URL }}
+          SOURCE_URL_2: ${{ secrets.SOURCE_URL_2 }}   # nguồn thứ 2 (kênh TV360+12 nguồn 2); không đặt Secret này thì tự bỏ qua
           OUTPUT_DIR: /tmp/out
           LIST_NAMES: "1"          # in danh sách tên kênh nguồn ra log để dễ chỉnh regex
         run: |
