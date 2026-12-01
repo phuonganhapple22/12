@@ -2,7 +2,7 @@ name: Cập nhật playlist
 
 on:
   schedule:
-    - cron: "7 */6 * * *"    # mỗi 6 giờ (giờ UTC: 00:07, 06:07, 12:07, 18:07)
+    - cron: "7 * * * *"       # mỗi 1 giờ, vào phút thứ 7 (giờ UTC)
   workflow_dispatch: {}       # cho phép bấm chạy tay
 
 permissions:
@@ -51,6 +51,10 @@ jobs:
           if git diff --cached --quiet; then
             echo "Không có thay đổi"
           else
+            # Nhánh dữ liệu luôn chỉ có 1 commit: tạo commit gốc mới (không lịch sử) rồi ghi đè nhánh
+            if git rev-parse --verify HEAD >/dev/null 2>&1; then
+              git checkout --orphan "single-$(date +%s)"
+            fi
             git commit -m "Cập nhật token"
-            git push origin "$DATA_BRANCH"
+            git push --force origin HEAD:refs/heads/"$DATA_BRANCH"
           fi
