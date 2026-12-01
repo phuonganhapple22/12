@@ -11,7 +11,20 @@
         "source": "2",
         "match": "^TV\\s*-?\\s*360\\s*(?:\\+|plus)?\\s*12(?!\\d)",
         "rename": "TV360+12 (nguồn 2)",
-        "after": ["TV360+12 (dự phòng)", "TV360+12"]
+        "after": [
+          "TV360+12 (dự phòng)",
+          "TV360+12"
+        ]
+      },
+      {
+        "source": "3",
+        "match": "^TV\\s*-?\\s*360\\s*(?:\\+|plus)?\\s*12(?!\\d)",
+        "rename": "TV360+12 (nguồn 3)",
+        "after": [
+          "TV360+12 (nguồn 2)",
+          "TV360+12 (dự phòng)",
+          "TV360+12"
+        ]
       },
       {
         "match": "^VTV(?!\\s*-?\\s*(cab|c[aáàảãạ]p))",

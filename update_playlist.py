@@ -5,6 +5,9 @@ import os, re, sys, time, unicodedata, urllib.request
 # Nguồn 1 (chính): SOURCE_URL.  Nguồn 2, 3...: SOURCE_URL_2, SOURCE_URL_3 ... (đều để trong GitHub Secret).
 # Mỗi mục trong playlists.json chọn nguồn bằng "source": "2" (không ghi = nguồn 1).
 # SOURCE_FILE / SOURCE_FILE_2 ... chỉ dùng để test offline.
+# Nguồn gắn thẳng trong code (không cần Secret). Nếu có Secret/biến môi trường SOURCE_URL_<số> thì nó được ưu tiên.
+BUILTIN_URLS = {"3": "https://tinyurl.com/xoilacz3"}
+
 def src_env(prefix, key):
     return os.environ.get(prefix if key == "1" else f"{prefix}_{key}", "").strip()
 # File cấu hình: {"tên-file.m3u": ["regex tên kênh", ...], ...}
@@ -32,7 +35,7 @@ def download(url, key="1"):
 
 def load_source(key):
     """Đọc 1 nguồn, trả về list kênh (tên, dòng) hoặc None nếu không có/không tải được/không phải m3u."""
-    f, u = src_env("SOURCE_FILE", key), src_env("SOURCE_URL", key)
+    f, u = src_env("SOURCE_FILE", key), src_env("SOURCE_URL", key) or BUILTIN_URLS.get(key, "")
     if f:
         text = open(f, encoding="utf-8").read()
     elif u:
