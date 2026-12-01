@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tải playlist gốc, lọc kênh cần dùng, ghi ra tv360-12.m3u và chèn kênh dự phòng vào playlist tổng truyenhinh.m3u (token luôn mới)."""
-import os, re, sys, time, unicodedata, urllib.request
+import json, os, re, sys, time, unicodedata, urllib.request
 
 # Nguồn 1 (chính): SOURCE_URL.  Nguồn 2, 3...: SOURCE_URL_2, SOURCE_URL_3 ... (đều để trong GitHub Secret).
 # Mỗi mục trong playlists.json chọn nguồn bằng "source": "2" (không ghi = nguồn 1).
@@ -45,14 +45,83 @@ def load_source(key):
         return None
     if not text:
         return None
-    if "#EXTINF" not in text:
-        print(f"Nguồn {key}: nội dung không phải m3u. 300 ký tự đầu:\n" + text[:300])
+    if text.lstrip().startswith("{"):          # nguồn JSON (vd. tinyurl.com/xoilacz3)
+        chans = parse_json(text)
+        if not chans:
+            print(f"Nguồn {key}: JSON không có kênh nào đọc được. 300 ký tự đầu:\n" + text[:300])
+            return None
+    elif "#EXTINF" not in text:
+        print(f"Nguồn {key}: nội dung không phải m3u/json. 300 ký tự đầu:\n" + text[:300])
         return None
-    chans = parse(text)
+    else:
+        chans = parse(text)
     print(f"Nguồn {key}: {len(chans)} kênh")
     if os.environ.get("LIST_NAMES"):
         print(f"Các kênh trong nguồn {key}:", " | ".join(n for n, _ in chans))
     return chans
+
+def _first_stream(ch):
+    """Lấy stream đầu tiên (remote_data có url) của 1 kênh JSON."""
+    cands = list(ch.get("streams") or [])
+    for src in ch.get("sources") or []:
+        for ct in src.get("contents") or []:
+            cands += ct.get("streams") or []
+    for st in cands:
+        rd = st.get("remote_data") if isinstance(st, dict) else None
+        if isinstance(rd, dict) and rd.get("url"):
+            return rd
+    return None
+
+def _json_entry(ch, group):
+    rd = _first_stream(ch)
+    if not rd:
+        return None
+    q = lambda v: str(v).replace('"', "'")
+    name = re.sub(r"\s+", " ", str(ch.get("name", ""))).strip()
+    logo = ch.get("home_logo") or (ch.get("image") or {}).get("url") or ""
+    lines = [f'#EXTINF:-1 tvg-id="{q(ch.get("id", ""))}" tvg-name="{q(name)}" '
+             f'tvg-logo="{q(logo)}" group-title="{q(group)}",{name}']
+    kp = dict(rd.get("kodi_properties") or {})
+    drm = rd.get("drm") or {}
+    if not kp:                                   # nguồn chỉ có manifest_type/drm -> tự dựng KODIPROP
+        if rd.get("manifest_type"):
+            kp["inputstream.adaptive.manifest_type"] = rd["manifest_type"]
+        if drm.get("type"):
+            kp["inputstream.adaptive.license_type"] = drm["type"]
+        if drm.get("license_key"):
+            kp["inputstream.adaptive.license_key"] = drm["license_key"]
+    for k, v in kp.items():
+        lines.append(f"#KODIPROP:{k.replace('inpustream', 'inputstream')}={v}")   # sửa lỗi gõ sai của nguồn
+    headers = rd.get("headers") or {}
+    for k, v in headers.items():
+        if k.lower() == "user-agent":
+            lines.append(f"#EXTVLCOPT:http-user-agent={v}")
+        elif k.lower() in ("referer", "referrer"):
+            lines.append(f"#EXTVLCOPT:http-referrer={v}")
+    if headers:
+        lines.append("#EXTHTTP:" + json.dumps(headers, ensure_ascii=False))
+    lines.append(rd["url"])
+    return name, lines
+
+def parse_json(text):
+    """Nguồn dạng JSON (providers -> groups -> channels -> sources -> contents -> streams).
+    Đổi sang cùng dạng (tên, [dòng m3u]) như parse(); mỗi kênh lấy stream đầu tiên. Lỗi -> None."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    groups = list(data.get("groups") or [])
+    for pv in data.get("providers") or []:
+        groups += pv.get("groups") or []
+    out = []
+    for g in groups:
+        for ch in g.get("channels") or []:
+            e = _json_entry(ch, g.get("name", ""))
+            if e:
+                out.append(e)
+    return out or None
 
 def parse(text):
     """Trả về list (tên, [các dòng của kênh]). Dòng URL luôn được đặt cuối khối,
