@@ -2,8 +2,11 @@
 """Tải playlist gốc, lọc kênh cần dùng, ghi ra tv360-12.m3u và chèn kênh dự phòng vào playlist tổng truyenhinh.m3u (token luôn mới)."""
 import os, re, sys, time, unicodedata, urllib.request
 
-SOURCE_URL = os.environ.get("SOURCE_URL", "").strip()      # link gốc có u= & p= (để trong GitHub Secret)
-SOURCE_FILE = os.environ.get("SOURCE_FILE", "").strip()    # chỉ dùng để test offline
+# Nguồn 1 (chính): SOURCE_URL.  Nguồn 2, 3...: SOURCE_URL_2, SOURCE_URL_3 ... (đều để trong GitHub Secret).
+# Mỗi mục trong playlists.json chọn nguồn bằng "source": "2" (không ghi = nguồn 1).
+# SOURCE_FILE / SOURCE_FILE_2 ... chỉ dùng để test offline.
+def src_env(prefix, key):
+    return os.environ.get(prefix if key == "1" else f"{prefix}_{key}", "").strip()
 # File cấu hình: {"tên-file.m3u": ["regex tên kênh", ...], ...}
 # Muốn thêm 1 file m3u mới chỉ cần thêm 1 dòng vào playlists.json.
 CONFIG = os.environ.get("CONFIG", "playlists.json")
@@ -12,18 +15,41 @@ OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "out")
 USER_AGENTS = ["Dalvik/2.1.0", "VLC/3.0.20 LibVLC/3.0.20",
                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"]
 
-def download():
+def download(url, key="1"):
+    """Tải playlist nguồn (tự theo chuyển hướng, kể cả link rút gọn tinyurl). Lỗi -> trả về None."""
     last = None
     for ua in USER_AGENTS:
         for _ in range(2):
             try:
-                req = urllib.request.Request(SOURCE_URL, headers={"User-Agent": ua, "Accept": "*/*"})
+                req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "*/*"})
                 with urllib.request.urlopen(req, timeout=30) as r:
                     return r.read().decode("utf-8", "replace")
             except Exception as e:
                 last = e
                 time.sleep(3)
-    sys.exit(f"Không tải được playlist gốc: {last}")
+    print(f"Không tải được nguồn {key}: {last}")
+    return None
+
+def load_source(key):
+    """Đọc 1 nguồn, trả về list kênh (tên, dòng) hoặc None nếu không có/không tải được/không phải m3u."""
+    f, u = src_env("SOURCE_FILE", key), src_env("SOURCE_URL", key)
+    if f:
+        text = open(f, encoding="utf-8").read()
+    elif u:
+        text = download(u, key)
+    else:
+        print(f"Nguồn {key}: chưa cấu hình ({'SOURCE_URL' if key == '1' else 'SOURCE_URL_' + key}), bỏ qua.")
+        return None
+    if not text:
+        return None
+    if "#EXTINF" not in text:
+        print(f"Nguồn {key}: nội dung không phải m3u. 300 ký tự đầu:\n" + text[:300])
+        return None
+    chans = parse(text)
+    print(f"Nguồn {key}: {len(chans)} kênh")
+    if os.environ.get("LIST_NAMES"):
+        print(f"Các kênh trong nguồn {key}:", " | ".join(n for n, _ in chans))
+    return chans
 
 def parse(text):
     """Trả về list (tên, [các dòng của kênh]). Dòng URL luôn được đặt cuối khối,
@@ -70,7 +96,7 @@ def set_group(lines, group):
     out[0] = head + "," + name
     return out
 
-def merge(base_path, specs, channels):
+def merge(base_path, specs, sources):
     """Lấy playlist tổng (base_path), chèn kênh mới từ nguồn vào. Trả về list (tên, dòng) hoặc None.
 
     Mỗi spec trong "channels":
@@ -80,11 +106,17 @@ def merge(base_path, specs, channels):
       all     : true = lấy TẤT CẢ kênh khớp (mặc định chỉ lấy kênh đầu tiên)
       group   : đặt group-title cho các kênh lấy được (tùy chọn)
       rename  : đổi tên (chỉ dùng khi không có "all")
-      after   : chèn sau kênh có tên này, không có thì chèn cuối danh sách
+      after   : chèn sau kênh có tên này (hoặc danh sách tên: lấy tên đầu tiên đang có), không có thì chèn cuối
+      source  : "1" (mặc định, SOURCE_URL) hoặc "2" (SOURCE_URL_2) ... nguồn để lấy kênh
     """
     base = parse(open(base_path, encoding="utf-8").read())
     added = 0
     for sp in specs:
+        key = str(sp.get("source", "1"))
+        channels = sources.get(key)
+        if channels is None:
+            print(f"  Bỏ qua mục {sp.get('match') or sp.get('match_group')}: nguồn {key} không dùng được lần này.")
+            continue
         pat = re.compile(norm(sp["match"]), re.I) if sp.get("match") else None
         gpat = re.compile(norm(sp["match_group"]), re.I) if sp.get("match_group") else None
         exc = re.compile(norm(sp["exclude"]), re.I) if sp.get("exclude") else None
@@ -99,7 +131,9 @@ def merge(base_path, specs, channels):
             continue
         if not sp.get("all"):
             hits = hits[:1]
-        pos_name = sp.get("after")
+        after = sp.get("after")
+        names = [bn for bn, _ in base]
+        pos_name = next((a for a in after if a in names), None) if isinstance(after, list) else after
         for n, l in hits:
             name = (sp.get("rename") if not sp.get("all") else None) or n
             lines = rename_entry(l, name) if name != n else list(l)
@@ -115,19 +149,16 @@ def merge(base_path, specs, channels):
     return base if added else None
 
 def main():
-    if SOURCE_FILE:
-        text = open(SOURCE_FILE, encoding="utf-8").read()
-    elif SOURCE_URL:
-        text = download()
-    else:
-        sys.exit("Thiếu SOURCE_URL")
-    if "#EXTINF" not in text:
-        sys.exit("Nội dung tải về không phải m3u. 300 ký tự đầu:\n" + text[:300])
     import json
     config = json.load(open(CONFIG, encoding="utf-8"))
-    channels = parse(text)
-    if os.environ.get("LIST_NAMES"):
-        print("Các kênh trong nguồn:", " | ".join(n for n, _ in channels))
+    need = {"1"}
+    for patterns in config.values():
+        if isinstance(patterns, dict):
+            need |= {str(sp.get("source", "1")) for sp in patterns["channels"]}
+    sources = {k: load_source(k) for k in sorted(need)}
+    if sources.get("1") is None:
+        sys.exit("Không có nguồn chính (SOURCE_URL) -> dừng, giữ nguyên file cũ trên nhánh.")
+    channels = sources["1"]
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     written = 0
     for filename, patterns in config.items():
@@ -135,7 +166,7 @@ def main():
             print(f"Bỏ qua tên file không hợp lệ: {filename}")
             continue
         if isinstance(patterns, dict):      # kiểu gộp vào playlist tổng: {"base": "...", "channels": [...]}
-            keep = merge(patterns["base"], patterns["channels"], channels)
+            keep = merge(patterns["base"], patterns["channels"], sources)
             if keep is None:
                 print(f"{filename}: nguồn không có kênh cần chèn, giữ nguyên file cũ trên nhánh.")
                 continue
